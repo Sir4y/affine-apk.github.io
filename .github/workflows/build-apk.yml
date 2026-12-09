@@ -1,0 +1,86 @@
+
+name: Build AFFiNE Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Get AFFiNE source
+        uses: actions/checkout@v4
+        with:
+          repository: toeverything/AFFiNE
+          ref: canary
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node
+        with:
+          extra-flags: workspaces focus @affine/monorepo @affine-tools/cli @affine/android
+          electron-install: false
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Rust
+        uses: ./.github/actions/build-rust
+        with:
+          target: aarch64-linux-android
+          package: affine_mobile_native
+          no-build: 'true'
+
+      - name: Build Android assets
+        run: yarn affine @affine/android build
+        env:
+          PUBLIC_PATH: /
+
+      - name: Configure Firebase
+        run: |
+          cat > packages/frontend/apps/android/App/app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "1",
+              "project_id": "affine-ci",
+              "storage_bucket": "affine-ci.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:1:android:0000000000000000",
+                "android_client_info": {
+                  "package_name": "app.affine.pro"
+                }
+              },
+              "oauth_client": [],
+              "api_key": [{"current_key": "ci-placeholder"}],
+              "services": {
+                "appinvite_service": {
+                  "other_platform_oauth_client": []
+                }
+              }
+            }],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Sync Android
+        run: yarn workspace @affine/android cap sync
+
+      - name: Build APK
+        working-directory: packages/frontend/apps/android/App
+        run: ./gradlew :app:assembleCanaryDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AFFiNE-Android-APK
+          path: packages/frontend/apps/android/App/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
