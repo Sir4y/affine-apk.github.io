@@ -1,5 +1,5 @@
 
-name: Build AFFiNE Android APK
+name: Build AFFiNE Android - Verified Canary
 
 on:
   workflow_dispatch:
@@ -7,29 +7,52 @@ on:
 permissions:
   contents: read
 
+env:
+  BUILD_TYPE: canary
+  AFFINE_ENV: dev
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_DEBUG: '1'
+  CARGO_PROFILE_RELEASE_LTO: thin
+
 jobs:
   build:
+    name: Build AFFiNE Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
     steps:
-      - name: Get AFFiNE source
+      - name: Checkout official AFFiNE source
         uses: actions/checkout@v4
         with:
           repository: toeverything/AFFiNE
-          ref: canary
+          ref: v2026.12.9-canary.907
+          fetch-depth: 0
 
-      - name: Setup Node.js
+      - name: Verify source version and Android fix
+        run: |
+          echo "AFFiNE version: 2026.12.9-canary.907"
+          echo "Source commit:"
+          git rev-parse HEAD
+
+          git merge-base --is-ancestor 3ed26a8 HEAD || {
+            echo "ERROR: Android HTTP fix is missing!"
+            exit 1
+          }
+
+          echo "SUCCESS: Android HTTP fix is included."
+
+      - name: Setup Node.js and dependencies
         uses: ./.github/actions/setup-node
         with:
           extra-flags: workspaces focus @affine/monorepo @affine-tools/cli @affine/android
           electron-install: false
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
       - name: Setup Rust
         uses: ./.github/actions/build-rust
@@ -38,12 +61,12 @@ jobs:
           package: affine_mobile_native
           no-build: 'true'
 
-      - name: Build Android assets
+      - name: Build Android web assets
         run: yarn affine @affine/android build
         env:
           PUBLIC_PATH: /
 
-      - name: Configure Firebase
+      - name: Configure Firebase for CI
         run: |
           cat > packages/frontend/apps/android/App/app/google-services.json <<'JSON'
           {
@@ -60,7 +83,9 @@ jobs:
                 }
               },
               "oauth_client": [],
-              "api_key": [{"current_key": "ci-placeholder"}],
+              "api_key": [{
+                "current_key": "ci-placeholder"
+              }],
               "services": {
                 "appinvite_service": {
                   "other_platform_oauth_client": []
@@ -71,16 +96,25 @@ jobs:
           }
           JSON
 
-      - name: Sync Android
+      - name: Synchronize Android project
         run: yarn workspace @affine/android cap sync
 
-      - name: Build APK
+      - name: Compile Android APK
         working-directory: packages/frontend/apps/android/App
-        run: ./gradlew :app:assembleCanaryDebug --no-daemon
+        run: ./gradlew :app:assembleCanaryDebug --no-daemon --stacktrace
+
+      - name: Save build information
+        run: |
+          echo "AFFiNE: 2026.12.9-canary.907" > BUILD-INFO.txt
+          echo "Commit: $(git rev-parse HEAD)" >> BUILD-INFO.txt
+          echo "Android fix: 3ed26a8" >> BUILD-INFO.txt
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AFFiNE-Android-APK
-          path: packages/frontend/apps/android/App/app/build/outputs/apk/**/*.apk
+          name: AFFiNE-Android-Verified-APK
+          path: |
+            packages/frontend/apps/android/App/app/build/outputs/apk/**/*.apk
+            BUILD-INFO.txt
           if-no-files-found: error
+          retention-days: 7
